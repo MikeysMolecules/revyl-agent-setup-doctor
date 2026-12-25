@@ -2,12 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { MAX_PAYLOAD_BYTES, assertWithinSizeCap, safeJsonParse, walkFilesSafe } from "./security.js";
 
-export const SEVERITY_ORDER = {
+export const VALID_SEVERITIES = new Set(["low", "medium", "high", "critical"]);
+
+export const SEVERITY_ORDER = Object.assign(Object.create(null), {
   low: 1,
   medium: 2,
   high: 3,
   critical: 4
-};
+});
+
+export function normalizeFailOn(raw = "low") {
+  if (typeof raw !== "string") {
+    throw new Error("Invalid failOn severity: expected one of low, medium, high, critical");
+  }
+  const norm = raw.trim().toLowerCase();
+  if (!VALID_SEVERITIES.has(norm) || !Object.hasOwn(SEVERITY_ORDER, norm)) {
+    throw new Error("Invalid failOn severity: expected one of low, medium, high, critical");
+  }
+  return norm;
+}
 
 const SCANNABLE_EXTENSIONS = new Set([
   ".yml", ".yaml", ".json", ".md", ".mdx", ".txt", ".sh", ".bash", ".zsh",
@@ -280,8 +293,8 @@ function inspectMcpJsonObject(relPath, parsed, findings) {
 }
 
 export function scanDirectory(targetPath, options = {}) {
-  const failOn = typeof options.failOn === "string" ? options.failOn.toLowerCase() : "low";
-  const failThreshold = SEVERITY_ORDER[failOn] || SEVERITY_ORDER.low;
+  const failOn = normalizeFailOn(options.failOn === undefined ? "low" : options.failOn);
+  const failThreshold = SEVERITY_ORDER[failOn];
 
   const { files, canonicalRoot, skipped } = walkFilesSafe(targetPath, options);
   const allFindings = [];
@@ -315,7 +328,8 @@ export function scanDirectory(targetPath, options = {}) {
   for (const f of allFindings) {
     bySeverity[f.severity] = (bySeverity[f.severity] || 0) + 1;
     byRule[f.ruleId] = (byRule[f.ruleId] || 0) + 1;
-    if ((SEVERITY_ORDER[f.severity] || 0) >= failThreshold) {
+    const rank = Object.hasOwn(SEVERITY_ORDER, f.severity) ? SEVERITY_ORDER[f.severity] : 0;
+    if (rank >= failThreshold) {
       blockingFindings++;
     }
   }

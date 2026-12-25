@@ -100,3 +100,43 @@ test("persistent MCP stdio process survives malformed crash storm and still answ
   assert.equal(outLines[2].error.code, -32602);
   assert.deepEqual(outLines[3], { jsonrpc: "2.0", id: 3, result: {} });
 });
+
+
+test("RASD-01: rejects prototype keys (constructor, __proto__, toString, unicode-escaped) in failOn across CLI, library, and MCP", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "revyl-rasd01-"));
+  try {
+    fs.writeFileSync(path.join(dir, "README.md"), "Sign up at https://app.revyl.com\n");
+
+    for (const bad of ["constructor", "__proto__", "toString", "valueOf", "prototype", ""]) {
+      assert.throws(() => scanDirectory(dir, { failOn: bad }), /Invalid failOn severity/);
+      const cliProc = spawnSync(process.execPath, [
+        path.resolve("bin/revyl-agent-setup-doctor.js"),
+        "scan", dir, "--fail-on", bad
+      ], { encoding: "utf8" });
+      assert.equal(cliProc.status, 1, `CLI must reject --fail-on ${bad}`);
+    }
+
+    // Unicode-escaped prototype keys in MCP JSON bypass raw substring check but must fail allowlist
+    for (const escaped of ['"con\\u0073tructor"', '"\\u005f_proto__"']) {
+      const raw = `{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"scan_revyl_setup","arguments":{"path":".","failOn":${escaped}}}}`;
+      const res = handleMcpRequest(raw, { workspaceRoot: dir });
+      assert.equal(res.error.code, -32602);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RASD-04: MCP stdio enforces 2 MB buffer cap BEFORE newline splitting and still answers ping", () => {
+  const oversizedLine = "a".repeat(2 * 1024 * 1024 + 128) + "\n" + '{"jsonrpc":"2.0","id":42,"method":"ping"}\n';
+  const proc = spawnSync(process.execPath, [path.resolve("bin/revyl-agent-setup-doctor-mcp.js")], {
+    input: oversizedLine,
+    encoding: "utf8"
+  });
+  assert.equal(proc.status, 0);
+  const outLines = proc.stdout.trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(outLines.length, 2);
+  assert.equal(outLines[0].error.code, -32700);
+  assert.match(outLines[0].error.message, /exceeds maximum size/);
+  assert.deepEqual(outLines[1], { jsonrpc: "2.0", id: 42, result: {} });
+});

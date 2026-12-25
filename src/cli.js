@@ -1,5 +1,5 @@
 import path from "node:path";
-import { scanDirectory, SEVERITY_ORDER } from "./scanner.js";
+import { normalizeFailOn, scanDirectory } from "./scanner.js";
 
 const VERSION = "1.0.0";
 
@@ -57,11 +57,12 @@ export function runCli(argv = process.argv.slice(2)) {
     }
     if (arg === "--fail-on") {
       const next = argv[++i];
-      if (!next || !SEVERITY_ORDER[next.toLowerCase()]) {
+      try {
+        failOn = normalizeFailOn(next);
+      } catch {
         console.error("Invalid --fail-on value. Expected one of: low, medium, high, critical.");
         return 1;
       }
-      failOn = next.toLowerCase();
       continue;
     }
     if (arg === "scan" && !targetArg) {

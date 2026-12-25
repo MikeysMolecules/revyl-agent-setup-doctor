@@ -1,6 +1,5 @@
-import readline from "node:readline";
 import { MAX_PAYLOAD_BYTES, resolveSafePath, safeJsonParse } from "./security.js";
-import { scanContent, scanDirectory, SEVERITY_ORDER } from "./scanner.js";
+import { normalizeFailOn, scanContent, scanDirectory } from "./scanner.js";
 
 const SERVER_INFO = {
   name: "revyl-agent-setup-doctor-mcp",
@@ -93,14 +92,17 @@ export function handleMcpRequest(rawLine, options = {}) {
       if (args.path !== undefined && typeof args.path !== "string") {
         return jsonRpcError(id, -32602, "Invalid params: path must be a string");
       }
+      let safeFailOn = "low";
       if (args.failOn !== undefined) {
-        if (typeof args.failOn !== "string" || !SEVERITY_ORDER[args.failOn.toLowerCase()]) {
+        try {
+          safeFailOn = normalizeFailOn(args.failOn);
+        } catch {
           return jsonRpcError(id, -32602, "Invalid params: failOn must be low|medium|high|critical");
         }
       }
       try {
         const safeTarget = resolveSafePath(workspaceRoot, args.path || ".");
-        const report = scanDirectory(safeTarget, { failOn: args.failOn || "low" });
+        const report = scanDirectory(safeTarget, { failOn: safeFailOn });
         return jsonRpcResult(id, {
           content: [{ type: "text", text: JSON.stringify(report, null, 2) }],
           isError: false
@@ -140,18 +142,79 @@ export function handleMcpRequest(rawLine, options = {}) {
   return jsonRpcError(id, -32601, `Method not found: ${method}`);
 }
 
+/**
+ * Bounded streaming stdin reader: enforces MAX_PAYLOAD_BYTES BEFORE newline splitting
+ * so newline-free oversized streams cannot cause unbounded memory growth (RASD-04).
+ */
 export function startMcpServer(options = {}) {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    crlfDelay: Infinity
+  const maxBytes = typeof options.maxBytes === "number" ? options.maxBytes : MAX_PAYLOAD_BYTES;
+  const input = options.input || process.stdin;
+  const output = options.output || process.stdout;
+  let chunks = [];
+  let bufferedBytes = 0;
+  let discardingOversized = false;
+
+  const emit = (resp) => {
+    if (resp !== null) {
+      output.write(JSON.stringify(resp) + "\n");
+    }
+  };
+
+  const processLineBuffer = (buf) => {
+    const trimmed = buf.toString("utf8").trim();
+    if (!trimmed) return;
+    emit(handleMcpRequest(trimmed, options));
+  };
+
+  input.on("data", (chunk) => {
+    let offset = 0;
+    while (offset < chunk.length) {
+      const nlIdx = chunk.indexOf(0x0a, offset); // '\n'
+      if (discardingOversized) {
+        if (nlIdx === -1) {
+          return;
+        }
+        discardingOversized = false;
+        offset = nlIdx + 1;
+        continue;
+      }
+
+      if (nlIdx === -1) {
+        const slice = offset === 0 ? chunk : chunk.subarray(offset);
+        if (bufferedBytes + slice.length > maxBytes) {
+          chunks = [];
+          bufferedBytes = 0;
+          discardingOversized = true;
+          emit(jsonRpcError(null, -32700, `Payload exceeds maximum size of ${maxBytes} bytes`));
+          return;
+        }
+        chunks.push(slice);
+        bufferedBytes += slice.length;
+        return;
+      }
+
+      const part = chunk.subarray(offset, nlIdx);
+      if (bufferedBytes + part.length > maxBytes) {
+        chunks = [];
+        bufferedBytes = 0;
+        emit(jsonRpcError(null, -32700, `Payload exceeds maximum size of ${maxBytes} bytes`));
+      } else {
+        chunks.push(part);
+        const fullLine = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bufferedBytes + part.length);
+        chunks = [];
+        bufferedBytes = 0;
+        processLineBuffer(fullLine);
+      }
+      offset = nlIdx + 1;
+    }
   });
 
-  rl.on("line", (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    const response = handleMcpRequest(trimmed, options);
-    if (response !== null) {
-      process.stdout.write(JSON.stringify(response) + "\n");
+  input.on("end", () => {
+    if (!discardingOversized && bufferedBytes > 0) {
+      const fullLine = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bufferedBytes);
+      chunks = [];
+      bufferedBytes = 0;
+      processLineBuffer(fullLine);
     }
   });
 }
