@@ -1,0 +1,27 @@
+{
+  "name": "revyl-agent-setup-doctor",
+  "version": "1.0.0",
+  "description": "Offline preflight CLI and read-only MCP server that catches Revyl CI, auth, session-profile, and MCP setup traps before agents or pipelines fail silently.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "revyl-agent-setup-doctor": "./bin/revyl-agent-setup-doctor.js",
+    "revyl-agent-setup-doctor-mcp": "./bin/revyl-agent-setup-doctor-mcp.js"
+  },
+  "scripts": {
+    "test": "node --test test/doctor.test.js test/adversarial.test.js",
+    "test:unit": "node --test test/doctor.test.js",
+    "test:adversarial": "node --test test/adversarial.test.js"
+  },
+  "keywords": [
+    "revyl",
+    "mcp",
+    "ci",
+    "preflight",
+    "ai-agents",
+    "mobile-testing"
+  ]
+}
